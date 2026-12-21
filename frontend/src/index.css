@@ -1,0 +1,64 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    width: 100%;
+    overflow-x: hidden;
+  }
+  body {
+    @apply bg-yalda-cream text-yalda-ink font-sans antialiased;
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+  }
+  .dark body {
+    @apply bg-yalda-darkBg text-yalda-darkInk;
+  }
+  * {
+    box-sizing: border-box;
+    min-width: 0;
+  }
+  button {
+    @apply focus:outline-none focus-visible:ring-2 focus-visible:ring-yalda-gold/70;
+    touch-action: manipulation;
+  }
+}
+
+@layer components {
+  .card {
+    @apply bg-white/85 rounded-xl2 shadow-soft border border-white/60;
+  }
+  .dark .card {
+    @apply bg-yalda-darkCard/95 border-white/10;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-3 font-semibold transition active:scale-[.98];
+    min-height: 44px;
+  }
+  .btn-primary { @apply btn bg-yalda-red text-white hover:bg-yalda-red/90; }
+  .btn-secondary { @apply btn bg-yalda-green text-white hover:bg-yalda-green/90; }
+  .btn-ghost { @apply btn bg-white/70 text-yalda-ink hover:bg-white; }
+  .dark .btn-ghost { @apply bg-white/10 text-yalda-darkInk hover:bg-white/20; }
+  .btn-gold { @apply btn bg-yalda-gold text-yalda-ink hover:bg-yalda-gold/90; }
+  .input {
+    @apply w-full rounded-2xl border border-yalda-ink/15 bg-white/90 px-4 py-3 text-base
+           focus:border-yalda-red/60 focus:outline-none;
+    min-height: 44px;
+  }
+  .dark .input {
+    @apply bg-yalda-darkCard border-white/15 text-yalda-darkInk placeholder:text-yalda-darkInk/40;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full bg-yalda-pink/40 px-3 py-1 text-sm text-yalda-ink;
+  }
+  .dark .chip {
+    @apply bg-yalda-pink/20 text-yalda-darkInk;
+  }
+}
+
+img, svg, video, canvas { max-width: 100%; height: auto; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(43, 26, 26, 0.18); border-radius: 999px; }
+.dark ::-webkit-scrollbar-thumb { background: rgba(245, 237, 226, 0.2); }
