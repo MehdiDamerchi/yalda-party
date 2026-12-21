@@ -17,6 +17,7 @@ export function useRoom(roomId: string | undefined, nickname: string) {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pingRef = useRef<number | null>(null);
   const playerIdRef = useRef<string>(
     localStorage.getItem(PLAYER_ID_KEY) || uid(),
   );
@@ -30,7 +31,10 @@ export function useRoom(roomId: string | undefined, nickname: string) {
 
   const send = useCallback((msg: ClientMessage) => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      console.warn("[useRoom] cannot send, ws not open:", msg.type);
+      return;
+    }
     ws.send(JSON.stringify(msg));
   }, []);
 
@@ -55,6 +59,7 @@ export function useRoom(roomId: string | undefined, nickname: string) {
 
       ws.onopen = () => {
         if (cancelled) return;
+        console.log("[useRoom] ws open");
         setState("connected");
         attempts.current = 0;
         if (!joinedRef.current) {
@@ -68,35 +73,62 @@ export function useRoom(roomId: string | undefined, nickname: string) {
             }),
           );
         }
+        // ping هر ۲۵ ثانیه برای جلوگیری از قطع اتصال
+        if (pingRef.current) clearInterval(pingRef.current);
+        pingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, 25000);
       };
+
       ws.onmessage = (ev) => {
         if (cancelled) return;
         try {
           const msg = JSON.parse(ev.data) as ServerMessage;
-          if (msg.type === "roomUpdate" || msg.type === "welcome")
+          if (msg.type === "roomUpdate" || msg.type === "welcome") {
             setRoom(msg.room);
-          else if (msg.type === "error") setError(msg.message);
-        } catch {}
+          } else if (msg.type === "error") {
+            setError(msg.message);
+          }
+        } catch (e) {
+          console.warn("[useRoom] parse error:", e);
+        }
       };
+
       ws.onclose = () => {
         if (cancelled) return;
+        console.log("[useRoom] ws closed");
+        if (pingRef.current) {
+          clearInterval(pingRef.current);
+          pingRef.current = null;
+        }
         setState("disconnected");
         joinedRef.current = false;
         if (attempts.current < 5) {
           attempts.current += 1;
-          setTimeout(connect, 1000 * attempts.current);
+          const delay = 1000 * attempts.current;
+          console.log(`[useRoom] reconnecting in ${delay}ms`);
+          setTimeout(connect, delay);
         }
       };
-      ws.onerror = () => {
+
+      ws.onerror = (e) => {
         if (cancelled) return;
+        console.error("[useRoom] ws error:", e);
         setState("error");
         setError("خطا در اتصال");
       };
     }
 
     connect();
+
     return () => {
       cancelled = true;
+      if (pingRef.current) {
+        clearInterval(pingRef.current);
+        pingRef.current = null;
+      }
       wsRef.current?.close();
       wsRef.current = null;
     };
