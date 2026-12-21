@@ -128,7 +128,7 @@ type GameAction =
 
 const MAX_PLAYERS = 15;
 const MAX_CHAT = 200;
-const MAX_MESSAGES = 200;
+const MAX_MESSAGES = 20;
 const ROOM_TTL = 1000 * 60 * 60 * 6;
 const ACTION_COOLDOWN_MS = 300;
 const DISCONNECT_GRACE_MS = 5000;
@@ -198,15 +198,17 @@ export class RoomDO extends DurableObject<Env> {
           .slice(0, MAX_CHAT);
         if (!text) return;
         this.lastChat.set(sender.id, now);
-        this.pushMessage({
+        const chatMsg = {
           id: crypto.randomUUID(),
           playerId: sender.id,
           nickname: sender.nickname,
           text,
           ts: now,
-          kind: "chat",
-        });
-        this.broadcast({ type: "roomUpdate", room: this.state });
+          kind: "chat" as const,
+        };
+        this.pushMessage(chatMsg);
+        // فقط پیام جدید رو broadcast کن، نه کل room
+        this.broadcast({ type: "chat", message: chatMsg });
         break;
       }
 

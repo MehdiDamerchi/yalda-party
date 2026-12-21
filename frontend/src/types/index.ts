@@ -138,6 +138,7 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: "welcome"; playerId: string; room: RoomState }
   | { type: "roomUpdate"; room: RoomState }
+  | { type: "chat"; message: ChatMessage }
   | { type: "error"; message: string }
   | { type: "pong" };
 
