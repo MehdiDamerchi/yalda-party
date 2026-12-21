@@ -34,6 +34,7 @@ interface Player {
   connected: boolean;
   score: number;
   joinedAt: number;
+  lastSeen?: number;
 }
 interface ChatMessage {
   id: string;
@@ -130,7 +131,7 @@ const MAX_CHAT = 200;
 const MAX_MESSAGES = 200;
 const ROOM_TTL = 1000 * 60 * 60 * 6;
 const ACTION_COOLDOWN_MS = 300;
-const DISCONNECT_GRACE_MS = 30000;
+const DISCONNECT_GRACE_MS = 5000;
 
 interface Env {
   ROOM: DurableObjectNamespace;
@@ -167,6 +168,7 @@ export class RoomDO extends DurableObject<Env> {
       }
     });
     ws.addEventListener("close", () => this.handleClose(ws));
+    ws.addEventListener("error", () => this.handleClose(ws));
   }
 
   private handleMessage(ws: WebSocket, msg: ClientMessage) {
@@ -184,6 +186,8 @@ export class RoomDO extends DurableObject<Env> {
       this.send(ws, { type: "error", message: "ابتدا وارد شوید" });
       return;
     }
+
+    sender.lastSeen = Date.now();
 
     switch (msg.type) {
       case "chat": {
@@ -259,29 +263,6 @@ export class RoomDO extends DurableObject<Env> {
         this.handleGameAction(sender, msg.action);
         break;
       }
-    }
-  }
-
-  private async saveStoryIfNeeded() {
-    if (!this.state || !this.state.gameState) return;
-    if (this.state.gameState.type !== "story") return;
-    const parts = this.state.gameState.storyParts ?? [];
-    if (parts.length === 0) return;
-    const storyPrompt = this.state.gameState.storyPrompt ?? "";
-    const storyId = this.state.gameState.storyId ?? crypto.randomUUID();
-    try {
-      const ts = Date.now();
-      const story = {
-        id: storyId,
-        roomId: this.state.id,
-        storyPrompt,
-        parts,
-        participants: this.state.players.map((p) => p.nickname),
-        ts,
-      };
-      await this.env.YALDA_KV.put(`story:${storyId}`, JSON.stringify(story));
-    } catch (e) {
-      console.warn("saveStory failed:", e);
     }
   }
 
@@ -415,9 +396,6 @@ export class RoomDO extends DurableObject<Env> {
         if (sender.id !== this.state.hostId) {
           this.sendTo(sender.id, { type: "error", message: "فقط میزبان" });
           return;
-        }
-        if (this.state.currentGame === "story") {
-          void this.saveStoryIfNeeded();
         }
         this.state.currentGame = null;
         this.state.gameState = null;
@@ -659,7 +637,6 @@ export class RoomDO extends DurableObject<Env> {
         if (!text) return;
         gs.storyParts = [...(gs.storyParts ?? []), text];
         gs.currentTurnPlayerId = this.nextPlayer(sender.id);
-        void this.saveStoryIfNeeded();
         this.broadcastGameMessage(`📖 ${sender.nickname}: ${text}`, "answer");
         break;
       }
@@ -781,6 +758,7 @@ export class RoomDO extends DurableObject<Env> {
     if (existing) {
       existing.connected = true;
       existing.nickname = msg.nickname;
+      existing.lastSeen = Date.now();
     } else {
       if (this.state.players.length >= MAX_PLAYERS) {
         this.send(ws, { type: "error", message: "اتاق پر است" });
@@ -796,6 +774,7 @@ export class RoomDO extends DurableObject<Env> {
         connected: true,
         score: 0,
         joinedAt: Date.now(),
+        lastSeen: Date.now(),
       });
       this.state.scores[msg.playerId] = 0;
     }
@@ -839,6 +818,8 @@ export class RoomDO extends DurableObject<Env> {
 
     const pid = player.id;
     const roomId = this.state.id;
+    const nickname = player.nickname;
+
     setTimeout(() => {
       if (!this.state || this.state.id !== roomId) return;
       const still = this.state.players.find((x) => x.id === pid);
@@ -856,7 +837,7 @@ export class RoomDO extends DurableObject<Env> {
           id: crypto.randomUUID(),
           playerId: "system",
           nickname: "سیستم",
-          text: `${still.nickname} از اتاق خارج شد.`,
+          text: `${nickname} از اتاق خارج شد.`,
           ts: Date.now(),
           system: true,
           kind: "game",
