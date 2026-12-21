@@ -1,11 +1,22 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-const base = "/yalda-party/";
-
 export default defineConfig({
   plugins: [react()],
-  base,
+  base: "/yalda-party/",
   server: { port: 5173, host: true },
-  build: { outDir: "dist", sourcemap: false },
+  build: {
+    outDir: "dist",
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom", "react-router-dom"],
+          motion: ["framer-motion"],
+          "hafez-data": ["./src/data/hafez/ghazals.json"],
+        },
+      },
+    },
+    chunkSizeWarningLimit: 1000,
+  },
 });

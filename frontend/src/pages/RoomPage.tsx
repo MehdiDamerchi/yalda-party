@@ -129,7 +129,7 @@ export function RoomPage() {
                 )}
               </div>
               <OnlineGame
-                key={room.currentGame}
+                key={`${room.currentGame}-${room.gameState?.startedAt ?? 0}`}
                 room={room}
                 playerId={playerId}
                 isHost={isHost}
