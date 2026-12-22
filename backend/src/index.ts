@@ -30,6 +30,15 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
+    // Room API (HTTP polling)
+    if (url.pathname.startsWith("/api/room/")) {
+      const roomId = url.searchParams.get("roomId");
+      if (!roomId) return new Response("Missing roomId", { status: 400 });
+      const id = env.ROOM.idFromName(roomId.toUpperCase());
+      const stub = env.ROOM.get(id);
+      return stub.fetch(request);
+    }
+
     if (url.pathname === "/ws") {
       const roomId = url.searchParams.get("roomId");
       if (!roomId) return new Response("Missing roomId", { status: 400 });

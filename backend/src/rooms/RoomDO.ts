@@ -146,15 +146,163 @@ export class RoomDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname !== "/ws")
-      return new Response("Not found", { status: 404 });
-    if (request.headers.get("Upgrade") !== "websocket") {
-      return new Response("Expected websocket", { status: 400 });
+
+    // WebSocket
+    if (url.pathname === "/ws") {
+      if (request.headers.get("Upgrade") !== "websocket") {
+        return new Response("Expected websocket", { status: 400 });
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.handleConnection(server);
+      return new Response(null, { status: 101, webSocket: client });
     }
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    this.handleConnection(server);
-    return new Response(null, { status: 101, webSocket: client });
+
+    // HTTP Polling: action
+    if (url.pathname === "/api/room/action" && request.method === "POST") {
+      try {
+        const body = (await request.json()) as ClientMessage & {
+          playerId: string;
+        };
+        return await this.handleHttpAction(body);
+      } catch (e) {
+        return this.json({ ok: false, error: String(e) }, 500);
+      }
+    }
+
+    // HTTP Polling: state
+    if (url.pathname === "/api/room/state" && request.method === "GET") {
+      const playerId = url.searchParams.get("playerId");
+      if (!this.state) {
+        return this.json({ ok: false, error: "room not found" }, 404);
+      }
+      if (playerId) {
+        const p = this.state.players.find((x) => x.id === playerId);
+        if (p) {
+          p.connected = true;
+          p.lastSeen = Date.now();
+        }
+      }
+      return this.json({ ok: true, room: this.state });
+    }
+
+    return new Response("Not found", { status: 404 });
+  }
+
+  private json(data: unknown, status = 200): Response {
+    return new Response(JSON.stringify(data), {
+      status,
+      headers: {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  }
+
+  private async handleHttpAction(
+    msg: ClientMessage & { playerId: string },
+  ): Promise<Response> {
+    if (msg.type === "join") {
+      this.state = this.state ?? {
+        id: msg.roomId,
+        hostId: msg.playerId,
+        players: [],
+        messages: [],
+        currentGame: null,
+        gameState: null,
+        scores: {},
+        history: [],
+        createdAt: Date.now(),
+        expiresAt: Date.now() + ROOM_TTL,
+      };
+      this.httpJoin(msg);
+      return this.json({ ok: true, room: this.state });
+    }
+
+    if (!this.state) {
+      return this.json({ ok: false, error: "room not found" }, 404);
+    }
+
+    const sender = this.state.players.find((p) => p.id === msg.playerId);
+    if (!sender) {
+      return this.json({ ok: false, error: "player not found" }, 404);
+    }
+
+    sender.lastSeen = Date.now();
+
+    if (msg.type === "chat") {
+      const now = Date.now();
+      if (now - (this.lastChat.get(sender.id) ?? 0) < 500) {
+        return this.json({ ok: true, room: this.state });
+      }
+      const text = String(msg.text ?? "")
+        .trim()
+        .slice(0, MAX_CHAT);
+      if (text) {
+        this.lastChat.set(sender.id, now);
+        this.pushMessage({
+          id: crypto.randomUUID(),
+          playerId: sender.id,
+          nickname: sender.nickname,
+          text,
+          ts: now,
+          kind: "chat",
+        });
+      }
+      return this.json({ ok: true, room: this.state });
+    }
+
+    if (
+      msg.type === "selectGame" ||
+      msg.type === "randomGame" ||
+      msg.type === "gameAction"
+    ) {
+      this.handleMessageInner(sender, msg);
+      return this.json({ ok: true, room: this.state });
+    }
+
+    return this.json({ ok: true, room: this.state });
+  }
+
+  private httpJoin(msg: {
+    roomId: string;
+    nickname: string;
+    playerId: string;
+  }) {
+    if (!this.state) return;
+    const existing = this.state.players.find((p) => p.id === msg.playerId);
+    let isNewPlayer = false;
+    if (existing) {
+      existing.connected = true;
+      existing.nickname = msg.nickname;
+      existing.lastSeen = Date.now();
+    } else {
+      if (this.state.players.length >= MAX_PLAYERS) return;
+      isNewPlayer = true;
+      const isHost = this.state.players.length === 0;
+      if (isHost) this.state.hostId = msg.playerId;
+      this.state.players.push({
+        id: msg.playerId,
+        nickname: msg.nickname.slice(0, 20) || "بازیکن",
+        isHost,
+        connected: true,
+        score: 0,
+        joinedAt: Date.now(),
+        lastSeen: Date.now(),
+      });
+      this.state.scores[msg.playerId] = 0;
+    }
+    if (isNewPlayer) {
+      this.pushMessage({
+        id: crypto.randomUUID(),
+        playerId: "system",
+        nickname: "سیستم",
+        text: `${msg.nickname} به اتاق پیوست.`,
+        ts: Date.now(),
+        system: true,
+        kind: "game",
+      });
+    }
   }
 
   private handleConnection(ws: WebSocket) {
@@ -189,34 +337,35 @@ export class RoomDO extends DurableObject<Env> {
 
     sender.lastSeen = Date.now();
 
-    switch (msg.type) {
-      case "chat": {
-        const now = Date.now();
-        if (now - (this.lastChat.get(sender.id) ?? 0) < 500) return;
-        const text = String(msg.text ?? "")
-          .trim()
-          .slice(0, MAX_CHAT);
-        if (!text) return;
-        this.lastChat.set(sender.id, now);
-        const chatMsg = {
-          id: crypto.randomUUID(),
-          playerId: sender.id,
-          nickname: sender.nickname,
-          text,
-          ts: now,
-          kind: "chat" as const,
-        };
-        this.pushMessage(chatMsg);
-        // فقط پیام جدید رو broadcast کن، نه کل room
-        this.broadcast({ type: "chat", message: chatMsg });
-        break;
-      }
+    if (msg.type === "chat") {
+      const now = Date.now();
+      if (now - (this.lastChat.get(sender.id) ?? 0) < 500) return;
+      const text = String(msg.text ?? "")
+        .trim()
+        .slice(0, MAX_CHAT);
+      if (!text) return;
+      this.lastChat.set(sender.id, now);
+      this.pushMessage({
+        id: crypto.randomUUID(),
+        playerId: sender.id,
+        nickname: sender.nickname,
+        text,
+        ts: now,
+        kind: "chat",
+      });
+      this.broadcast({ type: "roomUpdate", room: this.state });
+      return;
+    }
 
+    this.handleMessageInner(sender, msg);
+    this.broadcast({ type: "roomUpdate", room: this.state });
+  }
+
+  private handleMessageInner(sender: Player, msg: ClientMessage) {
+    if (!this.state) return;
+    switch (msg.type) {
       case "selectGame": {
-        if (sender.id !== this.state.hostId) {
-          this.send(ws, { type: "error", message: "فقط میزبان" });
-          return;
-        }
+        if (sender.id !== this.state.hostId) return;
         if (msg.gameId === null) {
           this.state.currentGame = null;
           this.state.gameState = null;
@@ -231,10 +380,8 @@ export class RoomDO extends DurableObject<Env> {
             }
           }
         }
-        this.broadcast({ type: "roomUpdate", room: this.state });
         break;
       }
-
       case "randomGame": {
         if (sender.id !== this.state.hostId) return;
         const games: GameId[] = [
@@ -250,17 +397,8 @@ export class RoomDO extends DurableObject<Env> {
         const pick = games[Math.floor(Math.random() * games.length)];
         this.state.currentGame = pick;
         this.state.gameState = this.initGameState(pick);
-        const last = this.state.history[this.state.history.length - 1];
-        if (last !== pick) {
-          this.state.history.push(pick);
-          if (this.state.history.length > 20) {
-            this.state.history.splice(0, this.state.history.length - 20);
-          }
-        }
-        this.broadcast({ type: "roomUpdate", room: this.state });
         break;
       }
-
       case "gameAction": {
         this.handleGameAction(sender, msg.action);
         break;
@@ -395,10 +533,7 @@ export class RoomDO extends DurableObject<Env> {
 
     switch (action.kind) {
       case "endGame": {
-        if (sender.id !== this.state.hostId) {
-          this.sendTo(sender.id, { type: "error", message: "فقط میزبان" });
-          return;
-        }
+        if (sender.id !== this.state.hostId) return;
         this.state.currentGame = null;
         this.state.gameState = null;
         break;
@@ -695,8 +830,6 @@ export class RoomDO extends DurableObject<Env> {
         break;
       }
     }
-
-    this.broadcast({ type: "roomUpdate", room: this.state });
   }
 
   private finalizeRiddle() {
@@ -732,7 +865,6 @@ export class RoomDO extends DurableObject<Env> {
         g.questionIndex = (g.questionIndex ?? 0) + 1;
         g.riddleAnswers = [];
         g.riddleRevealed = false;
-        this.broadcast({ type: "roomUpdate", room: this.state });
       }
     }, 3000);
   }
