@@ -1,17 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ClientMessage, RoomState } from "../types";
+import { ClientMessage, RoomState, ServerMessage } from "../types";
 import { uid } from "../utils/format";
 import { PLAYER_ID_KEY } from "../utils/constants";
 
 const WS_URL = import.meta.env.VITE_BACKEND_WS_URL as string | undefined;
-
-function getApiUrl(path: string): string | null {
-  if (!WS_URL) return null;
-  const base = WS_URL.replace(/\/ws$/, "");
-  if (base.startsWith("ws://")) return `http://${base.slice(5)}${path}`;
-  if (base.startsWith("wss://")) return `https://${base.slice(6)}${path}`;
-  return `${base}${path}`;
-}
 
 export type RoomConnectionState =
   | "idle"
@@ -24,10 +16,12 @@ export function useRoom(roomId: string | undefined, nickname: string) {
   const [state, setState] = useState<RoomConnectionState>("idle");
   const [room, setRoom] = useState<RoomState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const pingRef = useRef<number | null>(null);
   const playerIdRef = useRef<string>(
     localStorage.getItem(PLAYER_ID_KEY) || uid(),
   );
-  const pollRef = useRef<number | null>(null);
+  const attempts = useRef(0);
   const joinedRef = useRef(false);
   const prevScoresRef = useRef<Record<string, number>>({});
 
@@ -35,31 +29,14 @@ export function useRoom(roomId: string | undefined, nickname: string) {
     localStorage.setItem(PLAYER_ID_KEY, playerIdRef.current);
   }, []);
 
-  const send = useCallback(
-    (msg: ClientMessage) => {
-      const url = getApiUrl(
-        `/api/room/action?roomId=${encodeURIComponent(roomId ?? "")}`,
-      );
-      if (!url) return;
-      fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...msg, playerId: playerIdRef.current }),
-      })
-        .then((res) => res.json())
-        .then((data: { ok?: boolean; room?: RoomState; error?: string }) => {
-          if (data.ok && data.room) {
-            setRoom(data.room);
-          } else if (data.error) {
-            setError(data.error);
-          }
-        })
-        .catch((e) => {
-          console.warn("[useRoom] send failed:", e);
-        });
-    },
-    [roomId],
-  );
+  const send = useCallback((msg: ClientMessage) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      console.warn("[useRoom] cannot send, ws not open:", msg.type);
+      return;
+    }
+    ws.send(JSON.stringify(msg));
+  }, []);
 
   useEffect(() => {
     if (!roomId || !nickname) return;
@@ -70,71 +47,98 @@ export function useRoom(roomId: string | undefined, nickname: string) {
     }
     let cancelled = false;
     joinedRef.current = false;
-    setState("connecting");
 
-    // Join اولیه
-    const joinUrl = getApiUrl(
-      `/api/room/action?roomId=${encodeURIComponent(roomId)}`,
-    );
-    if (!joinUrl) return;
+    function connect() {
+      if (cancelled) return;
+      setState("connecting");
+      setError(null);
+      const ws = new WebSocket(
+        `${WS_URL}?roomId=${encodeURIComponent(roomId!)}`,
+      );
+      wsRef.current = ws;
 
-    fetch(joinUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "join",
-        roomId,
-        nickname,
-        playerId: playerIdRef.current,
-      }),
-    })
-      .then((res) => res.json())
-      .then((data: { ok?: boolean; room?: RoomState; error?: string }) => {
+      ws.onopen = () => {
         if (cancelled) return;
-        if (data.ok && data.room) {
-          setRoom(data.room);
-          setState("connected");
+        console.log("[useRoom] ws open");
+        setState("connected");
+        attempts.current = 0;
+        if (!joinedRef.current) {
           joinedRef.current = true;
-          startPolling();
-        } else {
-          setState("error");
-          setError(data.error || "خطا در اتصال");
+          ws.send(
+            JSON.stringify({
+              type: "join",
+              roomId: roomId!,
+              nickname: nickname!,
+              playerId: playerIdRef.current,
+            }),
+          );
         }
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setState("error");
-        setError("خطا در اتصال: " + String(e));
-      });
+        // ping هر ۲۵ ثانیه برای جلوگیری از قطع اتصال
+        if (pingRef.current) clearInterval(pingRef.current);
+        pingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, 10000);
+      };
 
-    function startPolling() {
-      if (pollRef.current) clearInterval(pollRef.current);
-      pollRef.current = window.setInterval(() => {
-        if (cancelled || !joinedRef.current) return;
-        const url = getApiUrl(
-          `/api/room/state?roomId=${encodeURIComponent(roomId!)}&playerId=${encodeURIComponent(playerIdRef.current)}`,
-        );
-        if (!url) return;
-        fetch(url)
-          .then((res) => res.json())
-          .then((data: { ok?: boolean; room?: RoomState }) => {
-            if (cancelled) return;
-            if (data.ok && data.room) {
-              setRoom(data.room);
-            }
-          })
-          .catch((e) => {
-            console.warn("[useRoom] poll failed:", e);
-          });
-      }, 1000);
+      ws.onmessage = (ev) => {
+        if (cancelled) return;
+        try {
+          const msg = JSON.parse(ev.data) as ServerMessage;
+          if (msg.type === "roomUpdate" || msg.type === "welcome") {
+            setRoom(msg.room);
+          } else if (msg.type === "chat") {
+            setRoom((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                messages: [...prev.messages, msg.message].slice(-100),
+              };
+            });
+          } else if (msg.type === "error") {
+            setError(msg.message);
+          }
+        } catch (e) {
+          console.warn("[useRoom] parse error:", e);
+        }
+      };
+
+      ws.onclose = () => {
+        if (cancelled) return;
+        console.log("[useRoom] ws closed");
+        if (pingRef.current) {
+          clearInterval(pingRef.current);
+          pingRef.current = null;
+        }
+        setState("disconnected");
+        joinedRef.current = false;
+        if (attempts.current < 5) {
+          attempts.current += 1;
+          const delay = 1000 * attempts.current;
+          console.log(`[useRoom] reconnecting in ${delay}ms`);
+          setTimeout(connect, delay);
+        }
+      };
+
+      ws.onerror = (e) => {
+        if (cancelled) return;
+        console.error("[useRoom] ws error:", e);
+        setState("error");
+        setError("خطا در اتصال");
+      };
     }
+
+    connect();
 
     return () => {
       cancelled = true;
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
+      if (pingRef.current) {
+        clearInterval(pingRef.current);
+        pingRef.current = null;
       }
+      wsRef.current?.close();
+      wsRef.current = null;
     };
   }, [roomId, nickname]);
 
