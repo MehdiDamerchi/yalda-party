@@ -73,13 +73,13 @@ export function useRoom(roomId: string | undefined, nickname: string) {
             }),
           );
         }
-        // ping هر ۲۵ ثانیه برای جلوگیری از قطع اتصال
+        // ping هر ۲۵ ثانیه
         if (pingRef.current) clearInterval(pingRef.current);
         pingRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "ping" }));
           }
-        }, 10000);
+        }, 25000);
       };
 
       ws.onmessage = (ev) => {
@@ -88,14 +88,6 @@ export function useRoom(roomId: string | undefined, nickname: string) {
           const msg = JSON.parse(ev.data) as ServerMessage;
           if (msg.type === "roomUpdate" || msg.type === "welcome") {
             setRoom(msg.room);
-          } else if (msg.type === "chat") {
-            setRoom((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                messages: [...prev.messages, msg.message].slice(-100),
-              };
-            });
           } else if (msg.type === "error") {
             setError(msg.message);
           }
